@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+.gimp-watermark/
+output/
+references/
+test/
+photo*.jpg
