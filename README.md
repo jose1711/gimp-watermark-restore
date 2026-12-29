@@ -19,12 +19,14 @@ Restart GIMP. On Linux, you can also run `./launch-gimp.sh` from this repository
 
 Open an RGB image and choose a command under **Filters → Enhance**.
 
-- **Remove Repeating Watermark…** detects the repeating grid and writes its measured horizontal and vertical spacing into the dialog. Turn off **Detect spacing automatically** to edit the spacing yourself. The default restoration method uses clean references when available, then falls back to marked photos. The detector needs a consistent repeating light pattern.
+- **Remove Repeating Watermark…** detects the repeating grid and writes its measured horizontal and vertical spacing into the dialog. Turn off **Detect spacing automatically** to edit the spacing yourself. The default restoration method uses clean references when available, then falls back to photos that contain the same visible watermark. The detector needs a consistent repeating light pattern.
 - **Remove Watermark in Selection…** fills a selected area with surrounding pixels. Select the watermark, then choose Telea or Navier–Stokes and adjust the inpainting radius.
+
+**Photos with the watermark** are ordinary input photos where the logo is visible; you do not need to mark them manually. A **clean reference** is a copy of the same scene without the watermark.
 
 Keep **Preview on canvas** enabled to see the current result at the canvas zoom level. **Split view (left restored)** shows the restored result on the left half and the original on the right half. Turning off Preview or choosing Cancel removes the temporary preview layer without adding an undo step. Select **Restore** to create the result layer.
 
-To reuse the estimated watermark on other photos, choose a local `.npz` file in **Save profile to** and click **Restore**. This saves the blind periodic opacity estimate from marked photos. On another photo, select **Saved watermark profile** as the restoration method and choose that file in **Load profile**. Keep automatic spacing enabled if the new photo has a scaled version of the same watermark; the saved mask is resized to its detected grid. The watermark must start at the same grid origin in both photos. Use manual spacing if automatic detection fails. A saved profile does not include clean photograph pixels.
+To reuse the estimated watermark on other photos, choose a local `.npz` file in **Save profile to** and click **Restore**. This saves the periodic opacity estimated from photos that contain the watermark. On another photo, select **Saved watermark profile** as the restoration method and choose that file in **Load profile**. Keep automatic spacing enabled if the new photo has a scaled version of the same watermark; the saved mask is resized to its detected grid. The watermark must start at the same grid origin in both photos. Use manual spacing if automatic detection fails. A saved profile does not include clean photograph pixels.
 
 ## Command-line script
 

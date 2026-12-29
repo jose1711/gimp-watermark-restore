@@ -24,8 +24,8 @@ INPAINT_METHODS = (
 )
 GRID_METHODS = (
     ("profile", "Saved watermark profile", "Restore using a previously saved watermark profile."),
-    ("reference", "Best available (references first)", "Use a clean copy, calibrate from reference pairs, or estimate from marked photos."),
-    ("blind", "Blind statistical (marked photos only)", "Estimate the white overlay from repeated cells across matching marked photos."),
+    ("reference", "Best available (references first)", "Use a clean copy, calibrate from reference pairs, or estimate from photos with the watermark."),
+    ("blind", "Blind statistical (no clean reference)", "Estimate the white overlay from photos with the same watermark; no clean copies are needed."),
     ("adaptive", "Adaptive (matching nearby photos)", "Use matching photos in the same folder to reduce broad logo residue."),
     ("refined", "Refined YCrCb", "Restore luminance and color separately, then reduce remaining traces of the watermark."),
     ("ycrcb", "Basic YCrCb", "Restore luminance and color separately."),
@@ -516,8 +516,8 @@ class WatermarkRestore(Gimp.PlugIn):
                 8, 4096, 150, flags,
             )
             procedure.add_boolean_argument(
-                "use-nearby", "Use matching nearby photos",
-                "For blind restoration, include marked photos in the same folder and its immediate subfolders.",
+                "use-nearby", "Use nearby photos with the same watermark",
+                "For blind restoration, include photos with this watermark from the same folder and its immediate subfolders.",
                 True, flags,
             )
             procedure.add_int_argument(
@@ -532,7 +532,7 @@ class WatermarkRestore(Gimp.PlugIn):
             )
             procedure.add_file_argument(
                 "save-profile", "Save profile to (.npz)",
-                "Save a reusable blind estimate of the watermark when you click Restore.",
+                "Save a reusable watermark estimate from photos with the watermark when you click Restore.",
                 Gimp.FileChooserAction.SAVE, True, None, flags,
             )
         else:

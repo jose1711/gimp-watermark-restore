@@ -236,7 +236,7 @@ def calibrate_from_references(pairs, grid_shape):
         )
 
     if not luma_samples:
-        raise ValueError("No marked/clean reference pairs to calibrate the watermark")
+        raise ValueError("No photo/clean-reference pairs to calibrate the watermark")
     with np.errstate(invalid="ignore"):
         luma = np.nanmedian(np.concatenate(luma_samples), axis=0)
         chroma = np.nanmedian(np.concatenate(chroma_samples), axis=(0, 3))
@@ -269,7 +269,7 @@ def estimate_blind_opacity(photos, max_cells_per_photo=12):
     Limit cells per photo so portraits and near-duplicate frames do not dominate.
     """
     if not photos:
-        raise ValueError("No marked photographs supplied")
+        raise ValueError("No photos with the watermark supplied")
     canonical = max((grid for _, grid in photos), key=lambda grid: grid[0] * grid[1])
     if not 0.98 < canonical[0] / canonical[1] < 1.02:
         raise ValueError("Blind estimation currently requires a square watermark grid")
