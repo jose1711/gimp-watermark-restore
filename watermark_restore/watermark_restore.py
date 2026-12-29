@@ -63,6 +63,7 @@ def show_options(procedure, config, source, pixels, render, cv, np):
     options.pack_start(status, False, False, 4)
     fullscreen_button = Gtk.Button.new_with_label("Full-screen preview")
     options.pack_start(fullscreen_button, False, False, 4)
+    fullscreen_button.show()
     layout = dialog.fill_box("watermark-layout", ["watermark-preview", "watermark-options"])
     layout.set_orientation(Gtk.Orientation.HORIZONTAL)
     layout.set_spacing(18)
