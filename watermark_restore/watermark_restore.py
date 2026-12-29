@@ -46,9 +46,9 @@ def profile_path(config, property_name):
 def show_options(procedure, config, source, pixels, render, cv, np):
     gi.require_version("GimpUi", "3.0")
     gi.require_version("Gtk", "3.0")
-    from gi.repository import GimpUi, Gtk
+    from gi.repository import Gdk, GimpUi, Gtk
 
-    GimpUi.init("watermark_restore.py")
+    GimpUi.init("watermark-restore")
     name = procedure.get_name()
     title = COMMANDS[name][0]
     dialog = GimpUi.ProcedureDialog.new(procedure, config, title)
@@ -61,10 +61,13 @@ def show_options(procedure, config, source, pixels, render, cv, np):
     status = Gtk.Label(xalign=0, wrap=True, max_width_chars=34)
     status.set_no_show_all(True)
     options.pack_start(status, False, False, 4)
+    fullscreen_button = Gtk.Button.new_with_label("Full-screen preview")
+    options.pack_start(fullscreen_button, False, False, 4)
     layout = dialog.fill_box("watermark-layout", ["watermark-preview", "watermark-options"])
     layout.set_orientation(Gtk.Orientation.HORIZONTAL)
     layout.set_spacing(18)
     dialog.fill(["watermark-layout"])
+    fullscreen_window = fullscreen_preview = fullscreen_status = None
 
     def update_preview(view):
         x, y = view.get_position()
@@ -76,23 +79,83 @@ def show_options(procedure, config, source, pixels, render, cv, np):
             restored = render()[region]
         except (ValueError, cv.error) as error:
             view.draw()
-            status.set_text(str(error))
-            status.show()
+            message = fullscreen_status if view is fullscreen_preview else status
+            message.set_text(str(error))
+            message.show()
             return
-        status.hide()
+        (fullscreen_status if view is fullscreen_preview else status).hide()
         rgba = cv.cvtColor(restored, cv.COLOR_BGR2RGBA)
         rgba[..., 3] = np.rint(pixels[region][..., 3].clip(0, 1) * 255).astype(np.uint8)
         height, width = rgba.shape[:2]
         # The selection blend is already baked into render(); draw it directly.
         view.get_area().draw(0, 0, width, height, Gimp.ImageType.RGBA_IMAGE, rgba.tobytes(), 4 * width)
 
+    def close_fullscreen(*_args):
+        nonlocal fullscreen_window, fullscreen_preview, fullscreen_status
+        fullscreen_window = fullscreen_preview = fullscreen_status = None
+
+    def open_fullscreen(_button):
+        nonlocal fullscreen_window, fullscreen_preview, fullscreen_status
+        if fullscreen_window is not None:
+            fullscreen_window.present()
+            return
+        window = Gtk.Window(title=f"{title} — preview")
+        window.set_transient_for(dialog)
+        window.set_modal(True)
+        window.connect("destroy", close_fullscreen)
+        def on_key(_window, event):
+            if event.keyval == Gdk.KEY_Escape:
+                window.destroy()
+                return True
+            return False
+
+        window.connect("key-press-event", on_key)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        close_button = Gtk.Button.new_with_label("Close preview (Esc)")
+        close_button.connect("clicked", lambda *_: window.destroy())
+        toolbar.pack_start(close_button, False, False, 8)
+        fullscreen_status = Gtk.Label(xalign=0, wrap=True)
+        fullscreen_status.set_no_show_all(True)
+        toolbar.pack_start(fullscreen_status, True, True, 8)
+        content.pack_start(toolbar, False, False, 4)
+        fullscreen_preview = GimpUi.DrawablePreview.new_from_drawable(source)
+        fullscreen_preview.set_hexpand(True)
+        fullscreen_preview.set_vexpand(True)
+        screen = window.get_screen()
+        monitor = screen.get_primary_monitor()
+        if monitor < 0:
+            monitor = screen.get_monitor_at_window(dialog.get_window())
+        area = screen.get_monitor_geometry(monitor)
+        fullscreen_preview.set_size(
+            min(source.get_width(), max(320, area.width - 80)),
+            min(source.get_height(), max(240, area.height - 140)),
+        )
+        fullscreen_preview.connect("invalidated", update_preview)
+        content.pack_start(fullscreen_preview, True, True, 0)
+        window.add(content)
+        fullscreen_window = window
+        window.fullscreen()
+        window.show_all()
+        fullscreen_status.hide()
+        fullscreen_preview.invalidate()
+
+    fullscreen_button.connect("clicked", open_fullscreen)
     preview.connect("invalidated", update_preview)
-    settings_handler = config.connect("notify", lambda *_: preview.invalidate())
+
+    def invalidate_previews(*_args):
+        preview.invalidate()
+        if fullscreen_preview is not None:
+            fullscreen_preview.invalidate()
+
+    settings_handler = config.connect("notify", invalidate_previews)
     preview.invalidate()
     try:
         return dialog.run()
     finally:
         config.disconnect(settings_handler)
+        if fullscreen_window is not None:
+            fullscreen_window.destroy()
         dialog.destroy()
 
 
