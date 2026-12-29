@@ -46,7 +46,7 @@ def profile_path(config, property_name):
 def show_options(procedure, config, source, pixels, render, cv, np):
     gi.require_version("GimpUi", "3.0")
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gdk, GimpUi, Gtk
+    from gi.repository import GimpUi, Gtk
 
     GimpUi.init("watermark-restore")
     name = procedure.get_name()
@@ -104,7 +104,7 @@ def show_options(procedure, config, source, pixels, render, cv, np):
         window.set_modal(True)
         window.connect("destroy", close_fullscreen)
         def on_key(_window, event):
-            if event.keyval == Gdk.KEY_Escape:
+            if event.keyval == 0xFF1B:  # Escape keysym; avoids importing a conflicting Gdk version.
                 window.destroy()
                 return True
             return False
