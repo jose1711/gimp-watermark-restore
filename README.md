@@ -1,6 +1,6 @@
 # Watermark Restore for GIMP
 
-A GIMP 3 plug-in for removing a repeating light watermark or repairing a local selection with OpenCV. Both commands show a preview beside the settings and place the restored image on a new layer.
+A GIMP 3 plug-in for removing a repeating light watermark or repairing a local selection with OpenCV. Both commands preview the result on GIMP's image canvas and place the accepted result on a new layer.
 
 ## Install on Linux
 
@@ -22,8 +22,7 @@ Open an RGB image and choose a command under **Filters → Enhance**.
 - **Remove Repeating Watermark…** detects the repeating grid and writes its measured horizontal and vertical spacing into the dialog. Turn off **Detect spacing automatically** to edit the spacing yourself. The default restoration method uses clean references when available, then falls back to marked photos. The detector needs a consistent repeating light pattern.
 - **Remove Watermark in Selection…** fills a selected area with surrounding pixels. Select the watermark, then choose Telea or Navier–Stokes and adjust the inpainting radius.
 
-Use the preview to compare the original and the restoration. Select **Restore** to create the result layer.
-Click **Full-screen preview** to fit the complete restored image to the screen while preserving its aspect ratio. Press **Esc** or click **Close preview** to return to the settings.
+Keep **Preview on canvas** enabled to see the current result at the canvas zoom level. **Split view (left restored)** shows the restored result on the left half and the original on the right half. Turning off Preview or choosing Cancel removes the temporary preview layer without adding an undo step. Select **Restore** to create the result layer.
 
 To reuse the estimated watermark on other photos, choose a local `.npz` file in **Save profile to** and click **Restore**. This saves the blind periodic opacity estimate from marked photos. On another photo, select **Saved watermark profile** as the restoration method and choose that file in **Load profile**. Keep automatic spacing enabled if the new photo has a scaled version of the same watermark; the saved mask is resized to its detected grid. The watermark must start at the same grid origin in both photos. Use manual spacing if automatic detection fails. A saved profile does not include clean photograph pixels.
 

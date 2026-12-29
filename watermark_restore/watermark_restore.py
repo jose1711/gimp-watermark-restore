@@ -43,154 +43,121 @@ def profile_path(config, property_name):
     return path
 
 
-def show_options(procedure, config, source, pixels, render, cv, np):
+def show_options(procedure, config, image, source, rect, offsets, pixels, photo, render, cv, np):
     gi.require_version("GimpUi", "3.0")
     gi.require_version("Gtk", "3.0")
-    gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import GdkPixbuf, GimpUi, Gtk
+    from gi.repository import GimpUi, Gtk
 
     GimpUi.init("watermark-restore")
     name = procedure.get_name()
     title = COMMANDS[name][0]
     dialog = GimpUi.ProcedureDialog.new(procedure, config, title)
     dialog.set_ok_label("Restore")
-    preview = dialog.get_drawable_preview("watermark-preview", source)
     controls = ["detect-grid", "grid-width", "grid-height", "use-nearby", "refine-level", "load-profile", "save-profile"] if name == AUTO else ["radius"]
     options = dialog.fill_box("watermark-options", [*controls, "method"])
-    options.set_valign(Gtk.Align.START)
-    preview.set_valign(Gtk.Align.START)
     status = Gtk.Label(xalign=0, wrap=True, max_width_chars=34)
     status.set_no_show_all(True)
     options.pack_start(status, False, False, 4)
-    fullscreen_button = Gtk.Button.new_with_label("Full-screen preview")
-    options.pack_start(fullscreen_button, False, False, 4)
-    fullscreen_button.show()
-    layout = dialog.fill_box("watermark-layout", ["watermark-preview", "watermark-options"])
-    layout.set_orientation(Gtk.Orientation.HORIZONTAL)
-    layout.set_spacing(18)
-    dialog.fill(["watermark-layout"])
-    fullscreen_window = fullscreen_image = fullscreen_status = None
-    fullscreen_area = fullscreen_pixbuf = fullscreen_size = None
+    preview_toggle = Gtk.CheckButton.new_with_label("Preview on canvas")
+    preview_toggle.set_active(True)
+    options.pack_start(preview_toggle, False, False, 4)
+    preview_toggle.show()
+    split_toggle = Gtk.CheckButton.new_with_label("Split view (left restored)")
+    options.pack_start(split_toggle, False, False, 4)
+    split_toggle.show()
+    dialog.fill(["watermark-options"])
 
-    def update_preview(view):
-        x, y = view.get_position()
-        width, height = view.get_size()
-        if width <= 0 or height <= 0:
+    original_visibility = source.get_visible()
+    original_selection = image.get_selected_layers()
+    preview_layer = shown_result = shown_split = None
+    preview_inserted = False
+    undo_frozen = False
+    refresh_id = None
+
+    def clear_canvas():
+        nonlocal preview_layer, shown_result, shown_split, preview_inserted, undo_frozen
+        if not undo_frozen:
             return
-        region = np.s_[y:y + height, x:x + width]
         try:
-            restored = render()[region]
-        except (ValueError, cv.error) as error:
-            view.draw()
-            status.set_text(str(error))
-            status.show()
-            return
-        status.hide()
-        rgba = cv.cvtColor(restored, cv.COLOR_BGR2RGBA)
-        rgba[..., 3] = np.rint(pixels[region][..., 3].clip(0, 1) * 255).astype(np.uint8)
-        height, width = rgba.shape[:2]
-        # The selection blend is already baked into render(); draw it directly.
-        view.get_area().draw(0, 0, width, height, Gimp.ImageType.RGBA_IMAGE, rgba.tobytes(), 4 * width)
+            if preview_inserted and preview_layer is not None and preview_layer.is_valid():
+                image.remove_layer(preview_layer)
+            source.set_visible(original_visibility)
+            image.set_selected_layers(original_selection)
+            Gimp.displays_flush()
+        finally:
+            preview_layer = shown_result = shown_split = None
+            preview_inserted = False
+            image.undo_thaw()
+            undo_frozen = False
 
-    def fit_fullscreen(*_args):
-        nonlocal fullscreen_size
-        if fullscreen_pixbuf is None or fullscreen_area is None:
-            return
-        width, height = fullscreen_area.get_allocated_width(), fullscreen_area.get_allocated_height()
-        if width < 2 or height < 2:
-            return
-        scale = min(width / fullscreen_pixbuf.get_width(), height / fullscreen_pixbuf.get_height())
-        size = (max(1, round(fullscreen_pixbuf.get_width() * scale)),
-                max(1, round(fullscreen_pixbuf.get_height() * scale)))
-        if size != fullscreen_size:
-            fullscreen_size = size
-            fullscreen_image.set_from_pixbuf(fullscreen_pixbuf.scale_simple(
-                *size, GdkPixbuf.InterpType.BILINEAR,
-            ))
-
-    def update_fullscreen():
-        nonlocal fullscreen_pixbuf, fullscreen_size
-        if fullscreen_window is None:
-            return
+    def refresh_canvas():
+        nonlocal preview_layer, shown_result, shown_split, preview_inserted, undo_frozen, refresh_id
+        refresh_id = None
+        if not preview_toggle.get_active():
+            clear_canvas()
+            return False
         try:
             restored = render()
-        except (ValueError, cv.error) as error:
-            fullscreen_status.set_text(str(error))
-            fullscreen_status.show()
-            return
-        fullscreen_status.hide()
-        rgba = cv.cvtColor(restored, cv.COLOR_BGR2RGBA)
-        rgba[..., 3] = np.rint(pixels[..., 3].clip(0, 1) * 255).astype(np.uint8)
-        height, width = rgba.shape[:2]
-        fullscreen_pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
-            GLib.Bytes.new(rgba.tobytes()), GdkPixbuf.Colorspace.RGB, True, 8,
-            width, height, 4 * width,
-        )
-        fullscreen_size = None
-        fit_fullscreen()
+            split = split_toggle.get_active()
+            if restored is shown_result and split == shown_split and preview_layer is not None:
+                return False
+            preview_pixels = pixels.copy()
+            changed = np.any(restored != photo, axis=2)
+            if split:
+                changed[:, photo.shape[1] // 2:] = False
+            preview_pixels[changed, :3] = restored[changed, ::-1] / 255
+            if preview_layer is None:
+                if not image.undo_freeze():
+                    raise ValueError("Could not freeze undo history for canvas preview.")
+                undo_frozen = True
+                preview_layer = source.copy()
+                preview_layer.set_name("Watermark preview")
+            buffer = preview_layer.get_buffer()
+            buffer.set(rect, PIXEL_FORMAT, preview_pixels.tobytes())
+            buffer.flush()
+            if not preview_inserted:
+                if not image.insert_layer(preview_layer, source.get_parent(), image.get_item_position(source)):
+                    raise ValueError("Could not insert canvas preview layer.")
+                preview_inserted = True
+                preview_layer.set_offsets(*offsets)
+                preview_layer.set_visible(True)
+                source.set_visible(False)
+                image.set_selected_layers(original_selection)
+            preview_layer.update(0, 0, rect.width, rect.height)
+            Gimp.displays_flush()
+            shown_result = restored
+            shown_split = split
+            status.hide()
+        except (ValueError, OSError, GLib.Error, cv.error) as error:
+            clear_canvas()
+            status.set_text(str(error))
+            status.show()
+        return False
 
-    def close_fullscreen(*_args):
-        nonlocal fullscreen_window, fullscreen_image, fullscreen_status
-        nonlocal fullscreen_area, fullscreen_pixbuf, fullscreen_size
-        fullscreen_window = fullscreen_image = fullscreen_status = None
-        fullscreen_area = fullscreen_pixbuf = fullscreen_size = None
+    def schedule_refresh(*_args):
+        nonlocal refresh_id
+        if refresh_id is not None:
+            GLib.source_remove(refresh_id)
+            refresh_id = None
+        if preview_toggle.get_active():
+            split_toggle.set_sensitive(True)
+            refresh_id = GLib.timeout_add(150, refresh_canvas)
+        else:
+            split_toggle.set_sensitive(False)
+            clear_canvas()
+            status.hide()
 
-    def open_fullscreen(_button):
-        nonlocal fullscreen_window, fullscreen_image, fullscreen_status, fullscreen_area
-        if fullscreen_window is not None:
-            fullscreen_window.present()
-            return
-        window = Gtk.Window(title=f"{title} — preview")
-        window.set_transient_for(dialog)
-        window.set_modal(True)
-        window.connect("destroy", close_fullscreen)
-        def on_key(_window, event):
-            if event.keyval == 0xFF1B:  # Escape keysym; avoids importing a conflicting Gdk version.
-                window.destroy()
-                return True
-            return False
-
-        window.connect("key-press-event", on_key)
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        close_button = Gtk.Button.new_with_label("Close preview (Esc)")
-        close_button.connect("clicked", lambda *_: window.destroy())
-        toolbar.pack_start(close_button, False, False, 8)
-        fullscreen_status = Gtk.Label(xalign=0, wrap=True)
-        fullscreen_status.set_no_show_all(True)
-        toolbar.pack_start(fullscreen_status, True, True, 8)
-        content.pack_start(toolbar, False, False, 4)
-        fullscreen_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        fullscreen_area.set_hexpand(True)
-        fullscreen_area.set_vexpand(True)
-        fullscreen_image = Gtk.Image()
-        fullscreen_image.set_halign(Gtk.Align.CENTER)
-        fullscreen_image.set_valign(Gtk.Align.CENTER)
-        fullscreen_area.pack_start(fullscreen_image, True, True, 0)
-        fullscreen_area.connect("size-allocate", fit_fullscreen)
-        content.pack_start(fullscreen_area, True, True, 0)
-        window.add(content)
-        fullscreen_window = window
-        window.fullscreen()
-        window.show_all()
-        fullscreen_status.hide()
-        update_fullscreen()
-
-    fullscreen_button.connect("clicked", open_fullscreen)
-    preview.connect("invalidated", update_preview)
-
-    def invalidate_previews(*_args):
-        preview.invalidate()
-        update_fullscreen()
-
-    settings_handler = config.connect("notify", invalidate_previews)
-    preview.invalidate()
+    settings_handler = config.connect("notify", schedule_refresh)
+    preview_toggle.connect("toggled", schedule_refresh)
+    split_toggle.connect("toggled", schedule_refresh)
+    schedule_refresh()
     try:
         return dialog.run()
     finally:
         config.disconnect(settings_handler)
-        if fullscreen_window is not None:
-            fullscreen_window.destroy()
+        if refresh_id is not None:
+            GLib.source_remove(refresh_id)
+        clear_canvas()
         dialog.destroy()
 
 
@@ -488,7 +455,7 @@ def run(procedure, run_mode, image, drawables, config, run_data):
             return last_result
 
         if run_mode == Gimp.RunMode.INTERACTIVE:
-            if not show_options(procedure, config, source, pixels, render, cv, np):
+            if not show_options(procedure, config, image, source, rect, offsets, pixels, photo, render, cv, np):
                 return procedure.new_return_values(Gimp.PDBStatusType.CANCEL, None)
 
         Gimp.progress_init("Restoring image")
