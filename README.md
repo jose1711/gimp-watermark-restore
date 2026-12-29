@@ -9,8 +9,8 @@ The plug-in requires GIMP 3 with Python support, OpenCV, and NumPy. OpenCV and N
 Copy the entire `watermark_restore` directory into your GIMP plug-ins directory. For a standard Linux installation, run these commands from the repository root.
 
 ```sh
-mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/GIMP/3.0/plug-ins"
-cp -a watermark_restore "${XDG_CONFIG_HOME:-$HOME/.config}/GIMP/3.0/plug-ins/"
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/GIMP/3.2/plug-ins"
+cp -a watermark_restore "${XDG_CONFIG_HOME:-$HOME/.config}/GIMP/3.2/plug-ins/"
 ```
 
 Restart GIMP. On Linux, you can also run `./launch-gimp.sh` from this repository to start a separate GIMP profile.
@@ -19,10 +19,12 @@ Restart GIMP. On Linux, you can also run `./launch-gimp.sh` from this repository
 
 Open an RGB image and choose a command under **Filters → Enhance**.
 
-- **Remove Repeating Watermark…** estimates a mask from repeated cells in the active layer. Set the horizontal and vertical spacing in pixels. The defaults are 150 × 150 px and Refined YCrCb. The detector needs at least 12 complete cells and a consistent light pattern.
+- **Remove Repeating Watermark…** detects the repeating grid and writes its measured horizontal and vertical spacing into the dialog. Turn off **Detect spacing automatically** to edit the spacing yourself. The default restoration method uses clean references when available, then falls back to marked photos. The detector needs a consistent repeating light pattern.
 - **Remove Watermark in Selection…** fills a selected area with surrounding pixels. Select the watermark, then choose Telea or Navier–Stokes and adjust the inpainting radius.
 
 Use the preview to compare the original and the restoration. Select **Restore** to create the result layer.
+
+To reuse the estimated watermark on other photos, choose a local `.npz` file in **Save profile to** and click **Restore**. This saves the blind periodic opacity estimate from marked photos. On another photo, select **Saved watermark profile** as the restoration method and choose that file in **Load profile**. Keep automatic spacing enabled if the new photo has a scaled version of the same watermark; the saved mask is resized to its detected grid. The watermark must start at the same grid origin in both photos. Use manual spacing if automatic detection fails. A saved profile does not include clean photograph pixels.
 
 ## Command-line script
 

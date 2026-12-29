@@ -2,6 +2,7 @@
 """OpenCV watermark restoration commands for GIMP 3."""
 
 import sys
+from pathlib import Path
 
 import gi
 
@@ -22,10 +23,24 @@ INPAINT_METHODS = (
     ("ns", "Navier–Stokes", "Extend nearby colors and edges into the mask."),
 )
 GRID_METHODS = (
+    ("profile", "Saved watermark profile", "Restore using a previously saved watermark profile."),
+    ("reference", "Best available (references first)", "Use a clean copy, calibrate from reference pairs, or estimate from marked photos."),
+    ("blind", "Blind statistical (marked photos only)", "Estimate the white overlay from repeated cells across matching marked photos."),
+    ("adaptive", "Adaptive (matching nearby photos)", "Use matching photos in the same folder to reduce broad logo residue."),
     ("refined", "Refined YCrCb", "Restore luminance and color separately, then reduce remaining traces of the watermark."),
     ("ycrcb", "Basic YCrCb", "Restore luminance and color separately."),
     *INPAINT_METHODS,
 )
+
+
+def profile_path(config, property_name):
+    selected = config.get_property(property_name)
+    if selected is None:
+        return None
+    path = selected.get_path()
+    if path is None:
+        raise ValueError("Choose a local file for the watermark profile.")
+    return path
 
 
 def show_options(procedure, config, source, pixels, render, cv, np):
@@ -39,7 +54,7 @@ def show_options(procedure, config, source, pixels, render, cv, np):
     dialog = GimpUi.ProcedureDialog.new(procedure, config, title)
     dialog.set_ok_label("Restore")
     preview = dialog.get_drawable_preview("watermark-preview", source)
-    controls = ["grid-width", "grid-height"] if name == AUTO else ["radius"]
+    controls = ["detect-grid", "grid-width", "grid-height", "use-nearby", "refine-level", "load-profile", "save-profile"] if name == AUTO else ["radius"]
     options = dialog.fill_box("watermark-options", [*controls, "method"])
     options.set_valign(Gtk.Align.START)
     preview.set_valign(Gtk.Align.START)
@@ -117,6 +132,146 @@ def read_selection(image, offsets, shape, np):
     return np.frombuffer(raw, dtype=np.uint8).reshape(height, width)
 
 
+def matching_nearby_photos(image, photo, grid_shape, cv, matching_pattern):
+    """Use only local photos of the same size and watermark phase."""
+    source_file = image.get_file()
+    source_path = source_file.get_path() if source_file else None
+    if not source_path:
+        return [photo]
+    path = Path(source_path)
+    if not path.is_file():
+        return [photo]
+    images = [photo]
+    try:
+        candidates = sorted(path.parent.iterdir())
+    except OSError:
+        return images
+    checked = 0
+    for candidate in candidates:
+        if len(images) >= 12:
+            break
+        if candidate == path or candidate.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        checked += 1
+        if checked > 32:
+            break
+        other = cv.imread(str(candidate))
+        if other is not None and other.shape == photo.shape and matching_pattern(photo, other, grid_shape):
+            images.append(other)
+    return images
+
+
+def matching_marked_photos(image, photo, grid_shape, cv, np, engine):
+    """Collect marked images with the same pattern, including scaled versions."""
+    photos = [(photo, grid_shape)]
+    source_file = image.get_file()
+    source_path = source_file.get_path() if source_file else None
+    if not source_path:
+        return photos
+    path = Path(source_path)
+    target = engine.pattern_signature(photo, grid_shape)
+    checked = 0
+    cells = (photo.shape[0] // grid_shape[0]) * (photo.shape[1] // grid_shape[1])
+    candidates = sorted(path.parent.iterdir())
+    for folder in tuple(candidates):
+        if folder.is_dir() and folder.name not in ("blind_restored", "restored"):
+            try:
+                candidates.extend(sorted(
+                    child for child in folder.iterdir()
+                    if child.suffix.lower() in (".jpg", ".jpeg")
+                ))
+            except OSError:
+                continue
+    for candidate in candidates:
+        if candidate == path or candidate.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        if candidate.stem.lower().endswith("reference"):
+            continue
+        checked += 1
+        if checked > 128 or cells >= 1200:
+            break
+        other = cv.imread(str(candidate))
+        if other is None:
+            continue
+        try:
+            grid = engine.detect_grid_shape(other)
+            signature = engine.pattern_signature(other, grid)
+        except (ValueError, cv.error):
+            continue
+        signature = cv.resize(
+            signature, (grid_shape[1], grid_shape[0]), interpolation=cv.INTER_AREA,
+        )
+        similarity = float(np.sum(signature * target) /
+                           max(np.linalg.norm(signature) * np.linalg.norm(target), 1e-8))
+        if similarity >= 0.6:
+            photos.append((other, grid))
+            cells += (other.shape[0] // grid[0]) * (other.shape[1] // grid[1])
+    return photos
+
+
+def reference_for(path):
+    for extension in (".jpeg", ".jpg", ".png"):
+        candidate = path.with_name(path.stem + "reference" + extension)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def reference_assisted(image, photo, grid_shape, refine_level, cv, np, engine):
+    source_file = image.get_file()
+    source_path = source_file.get_path() if source_file else None
+    if not source_path:
+        return engine.restore_adaptive(photo, [photo], grid_shape)
+    path = Path(source_path)
+    exact = reference_for(path)
+    if exact:
+        clean = cv.imread(str(exact))
+        if clean is None:
+            raise ValueError(f"Could not read clean reference: {exact}")
+        return engine.register_reference(photo, clean)
+
+    pairs_by_grid = {}
+    checked = 0
+    for marked_path in sorted(path.parent.iterdir()):
+        if marked_path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        reference_path = reference_for(marked_path)
+        if reference_path is None:
+            continue
+        checked += 1
+        if checked > 12:
+            break
+        marked = cv.imread(str(marked_path))
+        clean = cv.imread(str(reference_path))
+        if marked is None or clean is None:
+            continue
+        try:
+            source_grid = engine.detect_grid_shape(marked)
+            aligned = engine.register_reference(marked, clean)
+        except (ValueError, cv.error):
+            continue
+        source_signature = engine.pattern_signature(marked, source_grid)
+        target_signature = engine.pattern_signature(photo, grid_shape)
+        resized = cv.resize(
+            source_signature, (grid_shape[1], grid_shape[0]), interpolation=cv.INTER_AREA,
+        )
+        similarity = float(np.sum(resized * target_signature) /
+                           max(np.linalg.norm(resized) * np.linalg.norm(target_signature), 1e-8))
+        if similarity >= 0.6:
+            pairs_by_grid.setdefault(source_grid, []).append((marked, aligned))
+
+    if not pairs_by_grid:
+        photos = matching_marked_photos(image, photo, grid_shape, cv, np, engine)
+        alpha, _ = engine.estimate_blind_opacity(photos)
+        restored = engine.restore_blind(photo, alpha, grid_shape)
+        return engine.refine_residual(photo, restored, alpha, grid_shape, refine_level)
+    source_grid, pairs = max(pairs_by_grid.items(), key=lambda entry: len(entry[1]))
+    luma, chroma = engine.calibrate_from_references(pairs, source_grid)
+    restored = engine.restore_calibrated(photo, luma, chroma, grid_shape)
+    restored = engine.denoise_watermark_pixels(restored, luma, grid_shape)
+    return engine.refine_residual(photo, restored, luma, grid_shape, refine_level)
+
+
 def insert_result(image, source, rect, offsets, pixels, photo, restored, np):
     changed = np.any(restored != photo, axis=2)
     if not changed.any():
@@ -155,7 +310,10 @@ def run(procedure, run_mode, image, drawables, config, run_data):
     try:
         import cv2 as cv
         import numpy as np
-        from watermark_engine import estimate_masks, restore
+        import watermark_engine as engine
+        from watermark_engine import (
+            detect_grid_shape, estimate_masks, matching_pattern, restore, restore_adaptive,
+        )
     except ImportError as error:
         return procedure.new_return_values(
             Gimp.PDBStatusType.EXECUTION_ERROR,
@@ -166,16 +324,63 @@ def run(procedure, run_mode, image, drawables, config, run_data):
         source = drawables[0]
         rect, offsets, pixels, photo = read_layer(source, cv, np)
         mask = read_selection(image, offsets, photo.shape, np) if name == MANUAL else None
+        detected_grid = None
+        loaded_profile_path = loaded_profile_alpha = loaded_profile_chroma = None
+        nearby_grid = nearby_images = None
         last_settings = last_result = None
 
         def render():
-            nonlocal last_settings, last_result
+            nonlocal detected_grid, nearby_grid, nearby_images, last_settings, last_result
+            nonlocal loaded_profile_path, loaded_profile_alpha, loaded_profile_chroma
             method = config.get_property("method")
             if name == AUTO:
-                grid_shape = (config.get_property("grid-height"), config.get_property("grid-width"))
-                settings = (method, grid_shape)
+                if config.get_property("detect-grid"):
+                    if detected_grid is None:
+                        detected_grid = detect_grid_shape(photo)
+                    grid_shape = detected_grid
+                    # Keep the visible fields in sync with the spacing actually used.
+                    for property_name, value in (("grid-height", grid_shape[0]), ("grid-width", grid_shape[1])):
+                        if config.get_property(property_name) != value:
+                            config.set_property(property_name, value)
+                else:
+                    grid_shape = (config.get_property("grid-height"), config.get_property("grid-width"))
+                use_nearby = config.get_property("use-nearby")
+                refine_level = config.get_property("refine-level")
+                load_path = profile_path(config, "load-profile") if method == "profile" else None
+                settings = (method, grid_shape, use_nearby, refine_level, load_path)
                 if settings != last_settings:
-                    last_result = restore(photo, *estimate_masks([photo], grid_shape), method)
+                    if method == "profile":
+                        if not load_path:
+                            raise ValueError("Choose a saved watermark profile (.npz).")
+                        if load_path != loaded_profile_path:
+                            loaded_profile_alpha, loaded_profile_chroma = engine.load_profile(load_path)
+                            loaded_profile_path = load_path
+                        restored = engine.restore_calibrated(
+                            photo, loaded_profile_alpha, loaded_profile_chroma, grid_shape,
+                        )
+                        restored = engine.denoise_watermark_pixels(restored, loaded_profile_alpha, grid_shape)
+                        last_result = engine.refine_residual(
+                            photo, restored, loaded_profile_alpha, grid_shape, refine_level,
+                        )
+                    elif method == "reference":
+                        last_result = reference_assisted(image, photo, grid_shape, refine_level, cv, np, engine)
+                    elif method == "blind":
+                        photos = matching_marked_photos(
+                            image, photo, grid_shape, cv, np, engine,
+                        ) if use_nearby else [(photo, grid_shape)]
+                        alpha, _ = engine.estimate_blind_opacity(photos)
+                        restored = engine.restore_blind(photo, alpha, grid_shape)
+                        last_result = engine.refine_residual(photo, restored, alpha, grid_shape, refine_level)
+                    elif method == "adaptive":
+                        if use_nearby and nearby_grid != grid_shape:
+                            nearby_images = matching_nearby_photos(
+                                image, photo, grid_shape, cv, matching_pattern,
+                            )
+                            nearby_grid = grid_shape
+                        images = nearby_images if use_nearby and nearby_images else [photo]
+                        last_result = restore_adaptive(photo, images, grid_shape)
+                    else:
+                        last_result = restore(photo, *estimate_masks([photo], grid_shape), method)
             else:
                 radius = config.get_property("radius")
                 settings = (method, radius)
@@ -190,10 +395,24 @@ def run(procedure, run_mode, image, drawables, config, run_data):
 
         Gimp.progress_init("Restoring image")
         try:
-            insert_result(image, source, rect, offsets, pixels, photo, render(), np)
+            restored = render()
+            if name == AUTO:
+                save_path = profile_path(config, "save-profile")
+                if save_path:
+                    grid_shape = (config.get_property("grid-height"), config.get_property("grid-width"))
+                    if config.get_property("method") == "profile":
+                        alpha, chroma = loaded_profile_alpha, loaded_profile_chroma
+                    else:
+                        photos = matching_marked_photos(
+                            image, photo, grid_shape, cv, np, engine,
+                        ) if config.get_property("use-nearby") else [(photo, grid_shape)]
+                        alpha, _ = engine.estimate_blind_opacity(photos)
+                        chroma = cv.GaussianBlur(alpha, (0, 0), min(alpha.shape) / 180)
+                    engine.save_profile(save_path, alpha, chroma)
+            insert_result(image, source, rect, offsets, pixels, photo, restored, np)
         finally:
             Gimp.progress_end()
-    except (ValueError, cv.error) as error:
+    except (ValueError, OSError, cv.error) as error:
         return procedure.new_return_values(
             Gimp.PDBStatusType.EXECUTION_ERROR, GLib.Error(message=str(error))
         )
@@ -218,6 +437,11 @@ class WatermarkRestore(Gimp.PlugIn):
         procedure.add_menu_path("<Image>/Filters/Enhance")
         flags = GObject.ParamFlags.READWRITE
         if name == AUTO:
+            procedure.add_boolean_argument(
+                "detect-grid", "Detect spacing automatically",
+                "Measure the repeating grid in the active layer; disable to enter spacing manually.",
+                True, flags,
+            )
             procedure.add_int_argument(
                 "grid-width", "Horizontal spacing (px)", "Width of one repeat of the watermark pattern.",
                 8, 4096, 150, flags,
@@ -225,6 +449,26 @@ class WatermarkRestore(Gimp.PlugIn):
             procedure.add_int_argument(
                 "grid-height", "Vertical spacing (px)", "Height of one repeat of the watermark pattern.",
                 8, 4096, 150, flags,
+            )
+            procedure.add_boolean_argument(
+                "use-nearby", "Use matching nearby photos",
+                "For blind restoration, include marked photos in the same folder and its immediate subfolders.",
+                True, flags,
+            )
+            procedure.add_int_argument(
+                "refine-level", "Residual removal (1–4)",
+                "1 preserves more detail; 4 removes more logo traces but can soften texture. 2 is the previous default.",
+                1, 4, 2, flags,
+            )
+            procedure.add_file_argument(
+                "load-profile", "Load profile (.npz)",
+                "Path to a saved watermark profile; select the Saved watermark profile method to use it.",
+                Gimp.FileChooserAction.OPEN, True, None, flags,
+            )
+            procedure.add_file_argument(
+                "save-profile", "Save profile to (.npz)",
+                "Save a reusable blind estimate of the watermark when you click Restore.",
+                Gimp.FileChooserAction.SAVE, True, None, flags,
             )
         else:
             procedure.add_int_argument(
@@ -237,7 +481,7 @@ class WatermarkRestore(Gimp.PlugIn):
             methods.add(key, index, method_label, description)
         procedure.add_choice_argument(
             "method", "Restoration method", "Algorithm used to restore the image.",
-            methods, choices[0][0], flags,
+            methods, "reference" if name == AUTO else choices[0][0], flags,
         )
         return procedure
 
